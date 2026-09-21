@@ -1,4 +1,4 @@
-﻿# 🌐 SmartBuddy IoT Platform
+# 🌐 SmartBuddy IoT Platform
 
 ![SmartBuddy Banner](smartbuddy.png)
 
@@ -47,34 +47,34 @@ SmartBuddy is a full-stack, enterprise-grade IoT platform built to manage, monit
 ## ⚙️ Installation & Setup
 
 1. **Clone the repository**
-   \\\ash
+   `ash
    git clone https://github.com/Smartbuddy1/IOT.git
    cd IOT
-   \\\
+   `
 
 2. **Database Setup**
    Import the provided database schema to your local MySQL instance:
-   \\\ash
+   `ash
    mysql -u root -p < smart_fixed.sql
-   \\\
+   `
 
 3. **Backend Setup**
-   \\\ash
+   `ash
    cd server
    npm install
    # Create a .env file with your MYSQL, Razorpay, MQTT, and AWS S3 credentials
    npm run dev
-   \\\
+   `
 
 4. **Frontend Setup**
-   \\\ash
+   `ash
    cd ../frontend
    npm install
    npm run dev
-   \\\
+   `
 
 ## 🚀 Deployment
-- **Frontend:** Automatically deployed on **Vercel** (\smartbuddyiot.vercel.app\).
+- **Frontend:** Automatically deployed on **Vercel** (smartbuddyiot.vercel.app).
 - **Backend:** Hosted on an **AWS EC2** instance via PM2 with Nginx reverse proxy.
 
 ## 📝 License
