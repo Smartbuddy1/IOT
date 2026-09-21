@@ -17,9 +17,9 @@ SmartBuddy is a full-stack, enterprise-grade IoT platform built to manage, monit
 ### Backend (Server-Side)
 - **Framework:** Node.js + Express.js
 - **Database:** MySQL 8 (mysql2)
-- **IoT Communication:** MQTT Protocol (mqtt library)
+- **IoT Communication:** MQTT Protocol (`mqtt` library)
 - **Payments:** Razorpay API Integration
-- **Storage:** AWS S3 Direct Uploads (multer-s3, @aws-sdk/client-s3)
+- **Storage:** AWS S3 Direct Uploads (`multer-s3`, `@aws-sdk/client-s3`)
 - **Security:** Helmet, Express Rate Limiter, bcryptjs, JSON Web Tokens (JWT)
 
 ## 💡 Key Features
@@ -33,7 +33,7 @@ SmartBuddy is a full-stack, enterprise-grade IoT platform built to manage, monit
 
 ## 🛠️ Project Structure
 
-`	ext
+```text
 ├── frontend/             # React Vite Application
 │   ├── src/              # Components, Contexts, Hooks, Utils
 │   └── package.json      
@@ -42,39 +42,39 @@ SmartBuddy is a full-stack, enterprise-grade IoT platform built to manage, monit
 │   └── package.json      
 ├── docs/                 # Documentation & Architecture diagrams
 └── smart_fixed.sql       # Database schema and auto-migration scripts
-`
+```
 
 ## ⚙️ Installation & Setup
 
 1. **Clone the repository**
-   `ash
+   ```bash
    git clone https://github.com/Smartbuddy1/IOT.git
    cd IOT
-   `
+   ```
 
 2. **Database Setup**
    Import the provided database schema to your local MySQL instance:
-   `ash
+   ```bash
    mysql -u root -p < smart_fixed.sql
-   `
+   ```
 
 3. **Backend Setup**
-   `ash
+   ```bash
    cd server
    npm install
    # Create a .env file with your MYSQL, Razorpay, MQTT, and AWS S3 credentials
    npm run dev
-   `
+   ```
 
 4. **Frontend Setup**
-   `ash
+   ```bash
    cd ../frontend
    npm install
    npm run dev
-   `
+   ```
 
 ## 🚀 Deployment
-- **Frontend:** Automatically deployed on **Vercel** (smartbuddyiot.vercel.app).
+- **Frontend:** Automatically deployed on **Vercel** (`smartbuddyiot.vercel.app`).
 - **Backend:** Hosted on an **AWS EC2** instance via PM2 with Nginx reverse proxy.
 
 ## 📝 License
