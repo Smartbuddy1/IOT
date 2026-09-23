@@ -272,6 +272,24 @@ const Analytics = () => {
       doc.text(`Toilet ID: ${headerToiletId}`, centerX, 28, { align: 'center', maxWidth: 110 });
       doc.text(`Location: ${headerLocation}`, centerX, 33, { align: 'center', maxWidth: 110 });
 
+      // Add Date Filter on Top Right
+      let dateFilterText = '';
+      if (startDate || endDate) {
+        const formattedStart = startDate ? startDate.split('-').reverse().join('-') : '...';
+        const formattedEnd = endDate ? endDate.split('-').reverse().join('-') : '...';
+        let fySuffix = '';
+        if (filterType === 'fy') {
+          const fyNames = { current: 'Current FY', last: 'Last FY', previous: 'Previous FY' };
+          if (fyNames[fy]) fySuffix = ` (${fyNames[fy]})`;
+        }
+        dateFilterText = `Date: ${formattedStart} to ${formattedEnd}${fySuffix}`;
+      }
+      if (dateFilterText) {
+        doc.setFontSize(9);
+        doc.setTextColor(100, 100, 100);
+        doc.text(dateFilterText, pageWidth - 14, 33, { align: 'right' });
+      }
+
       // Separator Line
       doc.setDrawColor(37, 99, 235);
       doc.setLineWidth(0.5);

@@ -191,7 +191,7 @@ const Reports = () => {
 
     if (reportType === 'revenue') {
       title = 'Day-wise Transaction Revenue Report';
-      headers = ['Date', 'Machine ID', 'Total Transactions', 'Total Revenue'];
+      headers = ['Date', 'Machine ID', 'Total Transactions (No)', 'Total Revenue (Rs)'];
       rows = data.map(r => [formatDate(r.log_date), r.machine_id, r.total_transactions, r.total_revenue]);
       const totalTrans = data.reduce((sum, row) => sum + parseInt(row.total_transactions || 0, 10), 0);
       const totalRev = data.reduce((sum, row) => sum + parseFloat(row.total_revenue || 0), 0).toFixed(2);
@@ -200,10 +200,10 @@ const Reports = () => {
       title = 'Footfall & Usage Report';
       
       headers = ['Date', 'Machine ID'];
-      if (hasFree) headers.push('Free Uses');
-      if (hasCoin) headers.push('Coin Uses');
-      if (hasUpi) headers.push('UPI Uses');
-      headers.push('Total Uses', 'Total Revenue');
+      if (hasFree) headers.push('Free Uses (No)');
+      if (hasCoin) headers.push('Coin Uses (No)');
+      if (hasUpi) headers.push('UPI Uses (No)');
+      headers.push('Total Uses (No)', 'Total Revenue (Rs)');
 
       rows = data.map(r => {
         const row = [formatDate(r.log_date), r.machine_id];
@@ -354,6 +354,24 @@ const Reports = () => {
         doc.setFont("helvetica", "normal");
         doc.text(`Toilet ID: ${toiletIdStr}`, centerX, 28, { align: 'center', maxWidth: 110 });
         doc.text(`Location: ${toiletLocationStr}`, centerX, 33, { align: 'center', maxWidth: 110 });
+
+        // Add Date Filter on Top Right
+        let dateFilterText = '';
+        if (startDate || endDate) {
+          const formattedStart = startDate ? formatDate(startDate) : '...';
+          const formattedEnd = endDate ? formatDate(endDate) : '...';
+          let fySuffix = '';
+          if (filterType === 'fy') {
+            const fyNames = { current: 'Current FY', last: 'Last FY', previous: 'Previous FY' };
+            if (fyNames[fy]) fySuffix = ` (${fyNames[fy]})`;
+          }
+          dateFilterText = `Date: ${formattedStart} to ${formattedEnd}${fySuffix}`;
+        }
+        if (dateFilterText) {
+          doc.setFontSize(9);
+          doc.setTextColor(100, 100, 100);
+          doc.text(dateFilterText, pageWidth - 14, 33, { align: 'right' });
+        }
 
         // Separator Line
         doc.setDrawColor(37, 99, 235); // Blue line
@@ -745,15 +763,15 @@ const Reports = () => {
               <thead>
                 <tr>
                   {reportType === 'revenue' && (
-                    <><th>Date</th><th>Machine ID</th><th>Total Transactions</th><th>Total Revenue (₹)</th></>
+                    <><th>Date</th><th>Machine ID</th><th>Total Transactions (No)</th><th>Total Revenue (Rs)</th></>
                   )}
                   {reportType === 'footfall' && (
                     <>
                       <th>Date</th><th>Machine ID</th>
-                      {hasFree && <th>Free Uses</th>}
-                      {hasCoin && <th>Coin Uses</th>}
-                      {hasUpi && <th>UPI Uses</th>}
-                      <th>Total Uses</th><th>Total Revenue (₹)</th>
+                      {hasFree && <th>Free Uses (No)</th>}
+                      {hasCoin && <th>Coin Uses (No)</th>}
+                      {hasUpi && <th>UPI Uses (No)</th>}
+                      <th>Total Uses (No)</th><th>Total Revenue (Rs)</th>
                     </>
                   )}
                   {reportType === 'maintenance' && (

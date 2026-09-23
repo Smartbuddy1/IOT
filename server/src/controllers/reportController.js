@@ -70,17 +70,17 @@ export const getReportData = async (req, res) => {
 
     if (type === 'revenue') {
       query = `
-        SELECT DATE(t.date_time) as log_date, m.machine_id, m.client_name, m.project_name, SUM(t.trans_amt) as total_revenue, COUNT(t.id) as total_transactions
+        SELECT DATE(t.date_time) as log_date, t.machin_id as machine_id, m.client_name, m.project_name, SUM(t.trans_amt) as total_revenue, COUNT(t.id) as total_transactions
         FROM trans t
         LEFT JOIN machines m ON t.machin_id = m.machine_id
         ${filterCondition}
-        GROUP BY DATE(t.date_time), m.machine_id, m.client_name, m.project_name
+        GROUP BY DATE(t.date_time), t.machin_id, m.client_name, m.project_name
         ORDER BY DATE(t.date_time) DESC LIMIT 1000
       `;
     } else if (type === 'footfall') {
       query = `
         SELECT 
-          m.machine_id, 
+          t.machin_id as machine_id, 
           m.client_name, 
           DATE(t.date_time) as log_date, 
           COUNT(t.id) as total_uses, 
@@ -91,7 +91,7 @@ export const getReportData = async (req, res) => {
         FROM trans t
         LEFT JOIN machines m ON t.machin_id = m.machine_id
         ${filterCondition}
-        GROUP BY m.machine_id, m.client_name, DATE(t.date_time)
+        GROUP BY t.machin_id, m.client_name, DATE(t.date_time)
         ORDER BY DATE(t.date_time) DESC LIMIT 1000
       `;
     } else if (type === 'maintenance') {

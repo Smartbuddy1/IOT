@@ -91,7 +91,7 @@ const Transactions = () => {
   };
 
   const getTableData = () => {
-    const columns = ["Trans ID", "Machine ID", "Project Name", "Amount", "Date & Time", "Status"];
+    const columns = ["Trans ID", "Machine ID", "Project Name", "Amount (Rs)", "Date & Time", "Status"];
     const rows = transactions.map(t => [
       t.trans_id ? t.trans_id.toString() : '-',
       t.machin_id ? t.machin_id.toString() : '-',
@@ -317,7 +317,7 @@ const Transactions = () => {
                 <th>Trans ID</th>
                 <th>Machine ID</th>
                 <th>Project Name</th>
-                <th>Amount</th>
+                <th>Amount (Rs)</th>
                 <th>Date & Time</th>
                 <th>Status</th>
               </tr>

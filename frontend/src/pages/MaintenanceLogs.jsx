@@ -163,6 +163,15 @@ const MaintenanceLogs = () => {
       doc.setTextColor(37, 99, 235); // Blue
       doc.setFontSize(10);
       doc.text(finalClientName, pageWidth/2, 39, { align: 'center' });
+
+      // Add Date Filter on Top Right
+      if (filterStartDate || filterEndDate) {
+        const formattedStart = filterStartDate ? filterStartDate.split('-').reverse().join('-') : '...';
+        const formattedEnd = filterEndDate ? filterEndDate.split('-').reverse().join('-') : '...';
+        doc.setFontSize(9);
+        doc.setTextColor(100, 100, 100);
+        doc.text(`Date: ${formattedStart} to ${formattedEnd}`, pageWidth - 14, 38, { align: 'right' });
+      }
       
       // Separator Line
       doc.setDrawColor(37, 99, 235);
