@@ -13,6 +13,9 @@ let client = null;
 // Every time a machine sends a message, we only update the DB once per minute.
 const activeMachineCache = {};
 
+// Cache for Telemetry Parameters to prevent redundant database writes
+const paramCache = {};
+
 // Memory leak prevention: Clean up old inactive cache entries every 6 hours
 setInterval(() => {
   const now = Date.now();
@@ -24,6 +27,11 @@ setInterval(() => {
   for (const key in liveIOCache) {
     if (now - liveIOCache[key].timestamp > 24 * 60 * 60 * 1000) {
       delete liveIOCache[key];
+    }
+  }
+  for (const key in paramCache) {
+    if (now - (activeMachineCache[key] || 0) > 24 * 60 * 60 * 1000) {
+      delete paramCache[key];
     }
   }
 }, 6 * 60 * 60 * 1000);
@@ -80,6 +88,11 @@ export const initializeMqtt = () => {
     try {
       mqttEmitter.emit('message', { topic, message: msgStr });
 
+      // Discard outgoing commands echoed back to the server
+      if (msgStr.includes('SET_PARAMETERS') || msgStr.includes('OUTPUT_SET') || msgStr.includes('SET_MACHINE_ID:')) {
+        return;
+      }
+
       // 1. Save all logs to mqtt_messages table (Fire and forget, don't await to avoid blocking)
       pool.query(
         'INSERT INTO mqtt_messages (topic, message) VALUES (?, ?)',
@@ -90,6 +103,7 @@ export const initializeMqtt = () => {
       let machineId = null;
       let payload = {};
       let reportedStatus = null;
+      let hardwareParams = null;
 
       if (topic.startsWith('machines/') || topic.startsWith('smartbuddy/devices/')) {
         machineId = topic.split('/').pop(); // Extract from topic
@@ -197,6 +211,47 @@ export const initializeMqtt = () => {
                 });
               }
             }
+
+            // Handle Full Telemetry / Parameters Feedback (e.g. SBE2T770,ready,Coin_UPI,1,En,10,5,5,4)
+            if (parts.length >= 7 && parts[1].trim().toLowerCase() !== 'busy') {
+              const modeRaw = parts[2] ? parts[2].trim() : 'Coin';
+              const usesAmt = !isNaN(parseInt(parts[3], 10)) ? parseInt(parts[3].trim(), 10) : null;
+              const wallClean = parts[4] ? parts[4].trim() : 'En';
+              const seatsNum = parts[5] !== undefined && !isNaN(parseInt(parts[5].trim(), 10)) ? parseInt(parts[5].trim(), 10) : null;
+              const flushTime = parts[6] !== undefined && !isNaN(parseInt(parts[6].trim(), 10)) ? parseInt(parts[6].trim(), 10) : null;
+              const floorTime = parts[7] !== undefined && !isNaN(parseInt(parts[7].trim(), 10)) ? parseInt(parts[7].trim(), 10) : null;
+              const wallTime = parts[8] !== undefined && !isNaN(parseInt(parts[8].trim(), 10)) ? parseInt(parts[8].trim(), 10) : null;
+
+              if (usesAmt !== null) {
+                const modeLower = modeRaw.toLowerCase();
+                const hasCoin = modeLower.includes('coin');
+                const hasUpi = modeLower.includes('upi');
+                const isFree = modeLower.includes('button') || modeLower.includes('free');
+                
+                const valFree = isFree ? 'Yes' : 'No';
+                const valCoin = valFree === 'Yes' ? 'No' : (hasCoin ? 'Yes' : 'No');
+                const valUpi = valFree === 'Yes' ? 'No' : (hasUpi ? 'Yes' : 'No');
+                let modeVal = 'Coin';
+                if (valFree === 'Yes') modeVal = 'Free';
+                else if (valCoin === 'Yes' && valUpi === 'Yes') modeVal = 'Coin+UPI';
+                else if (valCoin === 'Yes' && valUpi === 'No') modeVal = 'Coin';
+                else if (valCoin === 'No' && valUpi === 'Yes') modeVal = 'UPI';
+
+                hardwareParams = {
+                  paramKey: parts.slice(2, 9).join(','),
+                  modeVal,
+                  valFree,
+                  valCoin,
+                  valUpi,
+                  usesAmt,
+                  wallClean,
+                  seatsNum,
+                  flushTime,
+                  floorTime,
+                  wallTime
+                };
+              }
+            }
           }
         } else if (msgStr.length > 0 && msgStr.length < 20) {
           machineId = msgStr.trim();
@@ -277,6 +332,39 @@ export const initializeMqtt = () => {
             "UPDATE machines SET status = 'ready' WHERE machine_id = ? AND status IN ('offline', 'failed', 'inactive')",
             [machineId]
           ).catch(e => { console.error('DB Error:', e.message); });
+        }
+
+        // Auto-sync hardware parameters if telemetry arrived and changed
+        if (hardwareParams && paramCache[machineId] !== hardwareParams.paramKey) {
+          paramCache[machineId] = hardwareParams.paramKey;
+          pool.query(`
+            UPDATE machines SET 
+              mode = ?, 
+              free = ?, 
+              coin = ?, 
+              upi = ?, 
+              uses_amt = ?, 
+              wall_clean = ?, 
+              seats = COALESCE(?, seats), 
+              flush_time = COALESCE(?, flush_time), 
+              floor_time = COALESCE(?, floor_time), 
+              wall_time = COALESCE(?, wall_time)
+            WHERE machine_id = ?
+          `, [
+            hardwareParams.modeVal,
+            hardwareParams.valFree,
+            hardwareParams.valCoin,
+            hardwareParams.valUpi,
+            hardwareParams.usesAmt,
+            hardwareParams.wallClean,
+            hardwareParams.seatsNum,
+            hardwareParams.flushTime,
+            hardwareParams.floorTime,
+            hardwareParams.wallTime,
+            machineId
+          ]).then(() => {
+            console.log(`🔄 Hardware parameters auto-synced for ${machineId}: mode=${hardwareParams.modeVal}, fee=₹${hardwareParams.usesAmt}, flush=${hardwareParams.flushTime}s, floor=${hardwareParams.floorTime}s, wall=${hardwareParams.wallTime}s, seats=${hardwareParams.seatsNum}`);
+          }).catch(e => console.error(`❌ Parameter auto-sync failed for ${machineId}:`, e.message));
         }
 
         // 4. Update device_live_status (Sensors and Heartbeat)

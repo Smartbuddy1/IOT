@@ -97,42 +97,7 @@ app.get('/api/health', (req, res) => {
   res.json({ success: true, message: 'Server is healthy!', uploadsPath, exists: fs.existsSync(uploadsPath) });
 });
 
-app.get('/api/seed', async (req, res) => {
-  try {
-    const { default: pool } = await import('./config/db.js');
-    await pool.query(`INSERT IGNORE INTO clients (client_name, client_phone, client_state, clinet_district, client_city, client_type) VALUES 
-      ('TechCorp', '9876543210', 'Maharashtra', 'Pune', 'Pune', 'Private'),
-      ('GovInfra', '8765432109', 'Maharashtra', 'Mumbai', 'Mumbai', 'Government'),
-      ('EduTrust', '7654321098', 'Karnataka', 'Bangalore', 'Bangalore', 'NGO')`);
 
-    await pool.query(`INSERT IGNORE INTO projects (project_name, client_name, project_status, project_starts, sale_ord_no) VALUES 
-      ('Pune Metro Phase 1', 'TechCorp', 'Ongoing', '2024-01-01', 'SO-101'),
-      ('Mumbai Smart City', 'GovInfra', 'Completed', '2023-05-10', 'SO-102'),
-      ('Digital Schools', 'EduTrust', 'Ongoing', '2024-03-15', 'SO-103')`);
-
-    await pool.query(`INSERT IGNORE INTO machines (machine_id, status, client_name, project_name) VALUES 
-      ('M-1001', 'active', 'TechCorp', 'Pune Metro Phase 1'),
-      ('M-1002', 'maintenance', 'TechCorp', 'Pune Metro Phase 1'),
-      ('M-1003', 'active', 'GovInfra', 'Mumbai Smart City'),
-      ('M-1004', 'active', 'EduTrust', 'Digital Schools'),
-      ('M-1005', 'failed', 'EduTrust', 'Digital Schools')`);
-
-    const machines = ['M-1001', 'M-1002', 'M-1003', 'M-1004', 'M-1005'];
-    for(let i=0; i<60; i++) {
-      const mId = machines[Math.floor(Math.random() * machines.length)];
-      const amt = Math.floor(Math.random() * 50) + 10;
-      const status = Math.random() > 0.15 ? 'success' : 'failed';
-      const date = new Date();
-      date.setDate(date.getDate() - Math.floor(Math.random() * 7));
-      const fd = date.toISOString().slice(0, 19).replace('T', ' ');
-      await pool.query(`INSERT INTO trans (machin_id, trans_amt, status, date_time) VALUES (?, ?, ?, ?)`,
-        [mId, amt, status, fd]);
-    }
-    res.json({success:true, message:'Seeded successfully!'});
-  } catch(e) {
-    res.status(500).json({error:e.message});
-  }
-});
 
 // API Routes mounting
 app.use('/api/auth', authRoutes);
