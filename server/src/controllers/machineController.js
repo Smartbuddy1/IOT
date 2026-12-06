@@ -68,6 +68,78 @@ export const getMachineById = async (req, res) => {
   }
 };
 
+/**
+ * Build the CSV SET_PARAMETERS MQTT payload expected by the PCB firmware.
+ */
+const buildSetParametersPayload = ({
+  machine_id,
+  status,
+  uses_amt,
+  wall_clean,
+  seats,
+  flush_time,
+  floor_time,
+  wall_time,
+  free,
+  coin,
+  upi,
+  smart_card,
+  digital_token,
+}) => {
+  const modes = [];
+  if (coin === 'Yes') modes.push('Coin');
+  if (upi === 'Yes') modes.push('UPI');
+  if (free === 'Yes') modes.push('Button');
+  if (smart_card === 'Yes') modes.push('SmartCard');
+  if (digital_token === 'Yes') modes.push('DigitalToken');
+  const modeStr = modes.length === 0 ? 'Button' : modes.slice(0, 3).join('_');
+
+  const rawStatus = (status || 'ready').toLowerCase();
+  const hardwareStatus = ['active', 'online', 'inactive', 'offline', 'failed'].includes(rawStatus) ? 'ready' : rawStatus;
+  const valSeats = seats !== null && seats !== undefined && seats !== '' ? seats : 0;
+  const valWallTime = wall_time !== null && wall_time !== undefined && wall_time !== '' ? wall_time : 0;
+  const valWallClean = wall_clean || 'En';
+  const valUsesAmt = (free === 'Yes') ? 0 : (uses_amt !== null && uses_amt !== undefined && uses_amt !== '' ? uses_amt : 5);
+  const valFlush = flush_time !== null && flush_time !== undefined && flush_time !== '' ? flush_time : 5;
+  const valFloor = floor_time !== null && floor_time !== undefined && floor_time !== '' ? floor_time : 5;
+
+  return [
+    machine_id,
+    "SET_PARAMETERS",
+    hardwareStatus,
+    modeStr,
+    valUsesAmt,
+    valWallClean,
+    valSeats,
+    valFlush,
+    valFloor,
+    valWallTime
+  ].join(',');
+};
+
+/**
+ * Re-point dependent tables from old_machine_id to target_machine_id.
+ * Uses IGNORE + cleanup for tables with UNIQUE constraints when merging into an existing machine.
+ */
+const cascadeMachineIdReferences = async (conn, oldMachineId, targetMachineId, isMerge = false) => {
+  if (!oldMachineId || oldMachineId === targetMachineId) return;
+
+  await conn.query('UPDATE datatest SET machine_id = ? WHERE machine_id = ?', [targetMachineId, oldMachineId]);
+  await conn.query('UPDATE machine_logs SET machine_id = ? WHERE machine_id = ?', [targetMachineId, oldMachineId]);
+  await conn.query('UPDATE maintenance_logs SET machine_id = ? WHERE machine_id = ?', [targetMachineId, oldMachineId]);
+  await conn.query('UPDATE maintenance_tickets SET machine_id = ? WHERE machine_id = ?', [targetMachineId, oldMachineId]);
+  await conn.query('UPDATE trans SET machin_id = ? WHERE machin_id = ?', [targetMachineId, oldMachineId]);
+
+  if (isMerge) {
+    await conn.query('UPDATE IGNORE tech_allocations SET machine_id = ? WHERE machine_id = ?', [targetMachineId, oldMachineId]);
+    await conn.query('DELETE FROM tech_allocations WHERE machine_id = ?', [oldMachineId]);
+    await conn.query('DELETE FROM device_live_status WHERE machine_id = ?', [oldMachineId]);
+  } else {
+    await conn.query('UPDATE device_live_status SET machine_id = ? WHERE machine_id = ?', [targetMachineId, oldMachineId]);
+    await conn.query('UPDATE tech_allocations SET machine_id = ? WHERE machine_id = ?', [targetMachineId, oldMachineId]);
+  }
+};
+
 export const createMachine = async (req, res) => {
   const { machine_id, client_name, state, district, city, address, inst_address, project_name, po_date, dispatch_date, installation_date, status, wall_clean, seats, flush_time, floor_time, wall_time, uses_amt, free, coin, upi, smart_card, digital_token, gps_lat, gps_lng, toilet_type } = req.body;
 
@@ -184,13 +256,7 @@ export const updateMachine = async (req, res) => {
 
     // Cascade update to other tables to maintain data integrity if machine_id was changed
     if (old.machine_id && old.machine_id !== machine_id) {
-      await pool.query('UPDATE datatest SET machine_id = ? WHERE machine_id = ?', [machine_id, old.machine_id]);
-      await pool.query('UPDATE device_live_status SET machine_id = ? WHERE machine_id = ?', [machine_id, old.machine_id]);
-      await pool.query('UPDATE machine_logs SET machine_id = ? WHERE machine_id = ?', [machine_id, old.machine_id]);
-      await pool.query('UPDATE maintenance_logs SET machine_id = ? WHERE machine_id = ?', [machine_id, old.machine_id]);
-      await pool.query('UPDATE maintenance_tickets SET machine_id = ? WHERE machine_id = ?', [machine_id, old.machine_id]);
-      await pool.query('UPDATE tech_allocations SET machine_id = ? WHERE machine_id = ?', [machine_id, old.machine_id]);
-      await pool.query('UPDATE trans SET machin_id = ? WHERE machin_id = ?', [machine_id, old.machine_id]);
+      await cascadeMachineIdReferences(pool, old.machine_id, machine_id, false);
       
       // Also send the SET_MACHINE_ID command to the PCB so it knows its new identity
       publishMessage('smartbuddy', `${old.machine_id},SET_MACHINE_ID:${machine_id}`);
@@ -210,16 +276,7 @@ export const updateMachine = async (req, res) => {
       );
     }
 
-    // 4. Mode determination logic
-    const modes = [];
-    if (coin === 'Yes') modes.push('Coin');
-    if (upi === 'Yes') modes.push('UPI');
-    if (free === 'Yes') modes.push('Button');
-    if (smart_card === 'Yes') modes.push('SmartCard');
-    if (digital_token === 'Yes') modes.push('DigitalToken');
-    const modeStr = modes.length === 0 ? 'Button' : modes.slice(0, 3).join('_');
-
-    // 5. Send MQTT config if anything changed
+    // 4. Send MQTT config if anything changed
     const isChanged = (
       old.machine_id !== machine_id ||
       old.status !== status ||
@@ -237,27 +294,21 @@ export const updateMachine = async (req, res) => {
     );
 
     if (isChanged) {
-      // Map status 'active' or 'online' to 'ready' which the hardware expects
-      const hardwareStatus = (status === 'active' || status === 'online') ? 'ready' : (status || 'ready').toLowerCase();
-
-      // Default any empty fields to 0 or 'En' to ensure numeric parsing succeeds on firmware
-      const valSeats = seatsNum !== null ? seatsNum : 0;
-      const valWallTime = wallTime !== null ? wallTime : 0;
-      const valWallClean = wall_clean || 'En';
-
-      // Format A: Legacy format (Exactly what worked in the morning)
-      const payloadString = [
+      const payloadString = buildSetParametersPayload({
         machine_id,
-        "SET_PARAMETERS",
-        hardwareStatus,
-        modeStr,
-        usesAmt,
-        valWallClean,
-        valSeats,
-        flushTime,
-        floorTime,
-        valWallTime
-      ].join(',');
+        status,
+        uses_amt: usesAmt,
+        wall_clean,
+        seats: seatsNum,
+        flush_time: flushTime,
+        floor_time: floorTime,
+        wall_time: wallTime,
+        free,
+        coin,
+        upi,
+        smart_card,
+        digital_token,
+      });
 
       console.log(`Publishing settings for machine ${machine_id}...`);
 
@@ -363,51 +414,92 @@ export const requestMachineStatus = async (req, res) => {
 };
 
 export const changeHardwareId = async (req, res) => {
-  const { id } = req.params; // this is the DB primary key id OR old machine_id? Wait, routes pass DB id or machine_id?
-  // Let's use the DB ID to find it, then update.
-  const { new_machine_id } = req.body;
+  const { id } = req.params;
+  const { new_machine_id, link_existing } = req.body;
+  const targetMachineId = typeof new_machine_id === 'string' ? new_machine_id.trim() : '';
+
+  if (!targetMachineId) {
+    return res.status(400).json({ success: false, message: 'New Machine ID is required.' });
+  }
+  if (!/^[a-zA-Z0-9_-]+$/.test(targetMachineId)) {
+    return res.status(400).json({ success: false, message: 'Machine ID may only contain letters, numbers, hyphens, and underscores.' });
+  }
 
   try {
-    const [rows] = await pool.query('SELECT machine_id FROM machines WHERE id = ? LIMIT 1', [id]);
+    const [rows] = await pool.query('SELECT * FROM machines WHERE id = ? LIMIT 1', [id]);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Machine not found in DB.' });
     }
     
     const old_machine_id = rows[0].machine_id;
+    const [existing] = await pool.query('SELECT * FROM machines WHERE machine_id = ? LIMIT 1', [targetMachineId]);
 
-    // Ensure new machine_id is unique
-    if (new_machine_id !== old_machine_id) {
-      const [existing] = await pool.query('SELECT id FROM machines WHERE machine_id = ? LIMIT 1', [new_machine_id]);
-      if (existing.length > 0) {
-        return res.status(400).json({ success: false, message: 'This Machine ID is already in use by another machine.' });
+    if (link_existing) {
+      if (targetMachineId === old_machine_id) {
+        return res.status(400).json({ success: false, message: 'Source and target Machine ID cannot be the same.' });
       }
+      if (existing.length === 0) {
+        return res.status(404).json({ success: false, message: `Target machine "${targetMachineId}" does not exist. Use standard New ID mode instead.` });
+      }
+
+      const targetMachine = existing[0];
+
+      // Safety guard: never allow linking onto a physical PCB that is currently live/online in the field
+      const [liveTarget] = await pool.query(
+        'SELECT last_updated FROM device_live_status WHERE machine_id = ? AND last_updated >= NOW() - INTERVAL 3 MINUTE LIMIT 1',
+        [targetMachineId]
+      );
+      if (liveTarget.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: `Target machine "${targetMachineId}" is currently ONLINE on another PCB. Verify or power off the target machine before linking.`
+        });
+      }
+
+      const published = publishMessage('smartbuddy', `${old_machine_id},SET_MACHINE_ID:${targetMachineId}`);
+      if (!published) {
+        return res.status(503).json({ success: false, message: 'MQTT Broker not connected. Cannot change ID on PCB.' });
+      }
+
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await cascadeMachineIdReferences(conn, old_machine_id, targetMachineId, true);
+        await conn.query('DELETE FROM machines WHERE id = ?', [id]);
+        await conn.commit();
+      } catch (txErr) {
+        await conn.rollback();
+        throw txErr;
+      } finally {
+        conn.release();
+      }
+
+      // Sync the pre-registered machine's saved parameters to the newly reprogrammed PCB
+      const paramsPayload = buildSetParametersPayload(targetMachine);
+      setTimeout(() => {
+        publishMessage('smartbuddy', paramsPayload);
+      }, 1500);
+
+      return res.json({
+        success: true,
+        message: `PCB "${old_machine_id}" linked to existing machine "${targetMachineId}" successfully!`
+      });
     }
 
-    // Send MQTT command first
-    const published = publishMessage('smartbuddy', `${old_machine_id},SET_MACHINE_ID:${new_machine_id}`);
-    
-    // Even if MQTT fails (offline), we might still want to update the DB if requested, but let's warn.
-    // Actually, it's better to update the DB so they are in sync when it comes online? 
-    // No, if MQTT is down, the PCB won't get the new ID!
+    // Standard mode: ensure target machine_id is not already in use
+    if (targetMachineId !== old_machine_id && existing.length > 0) {
+      return res.status(400).json({ success: false, message: 'This Machine ID is already in use by another machine.' });
+    }
+
+    const published = publishMessage('smartbuddy', `${old_machine_id},SET_MACHINE_ID:${targetMachineId}`);
     if (!published) {
       return res.status(503).json({ success: false, message: 'MQTT Broker not connected. Cannot change ID on PCB.' });
     }
 
-    // Update DB
-    await pool.query('UPDATE machines SET machine_id = ? WHERE id = ?', [new_machine_id, id]);
+    await pool.query('UPDATE machines SET machine_id = ? WHERE id = ?', [targetMachineId, id]);
+    await cascadeMachineIdReferences(pool, old_machine_id, targetMachineId, false);
 
-    // Cascade update to other tables to maintain data integrity
-    if (old_machine_id && old_machine_id !== new_machine_id) {
-      await pool.query('UPDATE datatest SET machine_id = ? WHERE machine_id = ?', [new_machine_id, old_machine_id]);
-      await pool.query('UPDATE device_live_status SET machine_id = ? WHERE machine_id = ?', [new_machine_id, old_machine_id]);
-      await pool.query('UPDATE machine_logs SET machine_id = ? WHERE machine_id = ?', [new_machine_id, old_machine_id]);
-      await pool.query('UPDATE maintenance_logs SET machine_id = ? WHERE machine_id = ?', [new_machine_id, old_machine_id]);
-      await pool.query('UPDATE maintenance_tickets SET machine_id = ? WHERE machine_id = ?', [new_machine_id, old_machine_id]);
-      await pool.query('UPDATE tech_allocations SET machine_id = ? WHERE machine_id = ?', [new_machine_id, old_machine_id]);
-      await pool.query('UPDATE trans SET machin_id = ? WHERE machin_id = ?', [new_machine_id, old_machine_id]);
-    }
-
-    res.json({ success: true, message: `Hardware ID updated to ${new_machine_id}` });
+    res.json({ success: true, message: `Hardware ID updated to ${targetMachineId}` });
   } catch (error) {
     console.error('Change hardware ID error:', error);
     res.status(500).json({ success: false, message: 'Internal Server Error' });

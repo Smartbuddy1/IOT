@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import SkeletonTable from '../components/SkeletonTable';
 import Modal from '../components/Modal';
+import ChangeHardwareIdModal from '../components/ChangeHardwareIdModal';
 
 const UnassignedMachines = () => {
   const [machines, setMachines] = useState([]);
@@ -27,8 +28,6 @@ const UnassignedMachines = () => {
   // ID Change Modal State
   const [isIdModalOpen, setIsIdModalOpen] = useState(false);
   const [selectedMachineForIdChange, setSelectedMachineForIdChange] = useState(null);
-  const [newHardwareId, setNewHardwareId] = useState('');
-  const [idChangeLoading, setIdChangeLoading] = useState(false);
 
   const { user } = useAuth();
 
@@ -74,30 +73,7 @@ const UnassignedMachines = () => {
 
   const handleOpenIdChange = (machine) => {
     setSelectedMachineForIdChange(machine);
-    setNewHardwareId('');
     setIsIdModalOpen(true);
-  };
-
-  const handleChangeHardwareId = async (e) => {
-    e.preventDefault();
-    if (!newHardwareId.trim()) {
-      toast.error("Please enter a new Hardware ID");
-      return;
-    }
-    setIdChangeLoading(true);
-    try {
-      await axios.post(`${import.meta.env.VITE_API_BASE_URL}/machines/${selectedMachineForIdChange.id}/change-hardware-id`, {
-        new_machine_id: newHardwareId.trim()
-      });
-      toast.success(`Hardware ID successfully changed to ${newHardwareId.trim()}`);
-      setIsIdModalOpen(false);
-      fetchUnassignedMachines();
-    } catch (error) {
-      console.error("Failed to change hardware ID", error);
-      toast.error(error.response?.data?.message || "Error changing hardware ID");
-    } finally {
-      setIdChangeLoading(false);
-    }
   };
 
   const handleAssignMachine = async (e) => {
@@ -285,26 +261,12 @@ const UnassignedMachines = () => {
         </form>
       </Modal>
 
-      <Modal isOpen={isIdModalOpen} onClose={() => setIsIdModalOpen(false)} title="Change PCB Hardware ID">
-        <form onSubmit={handleChangeHardwareId} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div className="form-group">
-            <label className="form-label">Current ID</label>
-            <input type="text" className="form-input" value={selectedMachineForIdChange?.machine_id || ''} disabled style={{ backgroundColor: 'var(--slate-100)', cursor: 'not-allowed' }} />
-            <small style={{ color: 'var(--slate-500)', marginTop: '4px', display: 'block' }}>This is the ID currently stored in the database.</small>
-          </div>
-          <div className="form-group">
-            <label className="form-label">New PCB ID *</label>
-            <input type="text" className="form-input" value={newHardwareId} onChange={(e) => setNewHardwareId(e.target.value)} required placeholder="e.g. SBE2T105" />
-            <small style={{ color: 'var(--slate-500)', marginTop: '4px', display: 'block' }}>A 'SET_MACHINE_ID' command will be sent to the old ID to configure the PCB, and the database will be updated.</small>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', marginTop: '1rem' }}>
-            <button type="button" className="btn btn-secondary" onClick={() => setIsIdModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={idChangeLoading}>
-              {idChangeLoading ? 'Sending Command...' : 'Send Command & Update'}
-            </button>
-          </div>
-        </form>
-      </Modal>
+      <ChangeHardwareIdModal
+        isOpen={isIdModalOpen}
+        onClose={() => setIsIdModalOpen(false)}
+        machine={selectedMachineForIdChange}
+        onSuccess={fetchUnassignedMachines}
+      />
     </div>
   );
 };
