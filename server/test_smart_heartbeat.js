@@ -6,6 +6,7 @@ import {
   isOutgoingCommand,
   extractStatusFromMessage,
   pingMachineStatus,
+  invalidateMachineCache,
 } from './src/services/mqttService.js';
 import {
   runHeartbeatCheck,
@@ -102,6 +103,13 @@ test('extractStatusFromMessage parses ready, busy, maintenance, and water alerts
   assert.equal(extractStatusFromMessage('SBE2T46,maintenance'), 'maintenance');
   assert.equal(extractStatusFromMessage('SBE2T11,ready,water_low'), 'water_low');
   assert.equal(extractStatusFromMessage('SBE2T11,water_normal'), 'water_normal');
+});
+
+test('NEW_ID confirmation extracts status and invalidateMachineCache runs cleanly', () => {
+  const newIdMsg = 'NEW_ID:SBE2T70,SBE2T615,ready,Coin_UPI,5,En,5,5,5,11';
+  assert.equal(isOutgoingCommand(newIdMsg), false);
+  assert.equal(extractStatusFromMessage(newIdMsg), 'ready');
+  assert.doesNotThrow(() => invalidateMachineCache('SBE2T612'));
 });
 
 test('pingMachineStatus ignores self-echo and resolves on actual PCB reply', async () => {

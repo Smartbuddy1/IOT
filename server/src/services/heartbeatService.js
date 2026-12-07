@@ -61,11 +61,11 @@ export const runHeartbeatCheck = async ({
     delayIdx += 1;
 
     if (delay === 0) {
-      publishFn('smartbuddy', `${machineId},status?`);
+      publishFn('smartbuddy', `${machineId},status?`, { silent: true });
     } else {
       setTimeout(() => {
         if (connectedFn()) {
-          publishFn('smartbuddy', `${machineId},status?`);
+          publishFn('smartbuddy', `${machineId},status?`, { silent: true });
         }
       }, delay);
     }

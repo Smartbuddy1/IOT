@@ -1,5 +1,5 @@
 import pool from '../config/db.js';
-import { publishMessage, mqttEmitter } from '../services/mqttService.js';
+import { publishMessage, mqttEmitter, pingMachineStatus, invalidateMachineCache } from '../services/mqttService.js';
 
 export const getMachines = async (req, res) => {
   const { role, name } = req.user;
@@ -328,12 +328,16 @@ export const deleteMachine = async (req, res) => {
 
   try {
     const [machines] = await pool.query('SELECT machine_id FROM machines WHERE id = ? LIMIT 1', [id]);
+    let deletedMachineId = null;
     if (machines.length > 0) {
-      const mId = machines[0].machine_id;
+      deletedMachineId = machines[0].machine_id;
       // Delete logs
-      await pool.query('DELETE FROM machine_logs WHERE machine_id = ?', [mId]);
+      await pool.query('DELETE FROM machine_logs WHERE machine_id = ?', [deletedMachineId]);
     }
     await pool.query('DELETE FROM machines WHERE id = ?', [id]);
+    if (deletedMachineId) {
+      invalidateMachineCache(deletedMachineId);
+    }
     res.json({ success: true, message: 'Machine deleted successfully!' });
   } catch (error) {
     console.error('Delete machine error:', error);
@@ -456,6 +460,18 @@ export const changeHardwareId = async (req, res) => {
         });
       }
 
+      // Verify the source PCB is actually powered ON and responding on MQTT before deleting/merging its DB row
+      const sourcePing = await pingMachineStatus(old_machine_id, 3500);
+      if (!sourcePing.responded) {
+        if (sourcePing.reason === 'mqtt_disconnected' || sourcePing.reason === 'publish_failed') {
+          return res.status(503).json({ success: false, message: 'MQTT Broker not connected. Cannot reach PCB.' });
+        }
+        return res.status(504).json({
+          success: false,
+          message: `PCB "${old_machine_id}" is offline or not responding. Power ON the PCB and make sure it is online before linking.`
+        });
+      }
+
       const published = publishMessage('smartbuddy', `${old_machine_id},SET_MACHINE_ID:${targetMachineId}`);
       if (!published) {
         return res.status(503).json({ success: false, message: 'MQTT Broker not connected. Cannot change ID on PCB.' });
@@ -473,6 +489,9 @@ export const changeHardwareId = async (req, res) => {
       } finally {
         conn.release();
       }
+
+      invalidateMachineCache(old_machine_id);
+      invalidateMachineCache(targetMachineId);
 
       // Sync the pre-registered machine's saved parameters to the newly reprogrammed PCB
       const paramsPayload = buildSetParametersPayload(targetMachine);
@@ -498,6 +517,8 @@ export const changeHardwareId = async (req, res) => {
 
     await pool.query('UPDATE machines SET machine_id = ? WHERE id = ?', [targetMachineId, id]);
     await cascadeMachineIdReferences(pool, old_machine_id, targetMachineId, false);
+    invalidateMachineCache(old_machine_id);
+    invalidateMachineCache(targetMachineId);
 
     res.json({ success: true, message: `Hardware ID updated to ${targetMachineId}` });
   } catch (error) {

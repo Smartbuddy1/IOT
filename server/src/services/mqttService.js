@@ -55,6 +55,17 @@ export const clearMachineStatusCache = (machineId) => {
   }
 };
 
+/**
+ * Clear all in-memory caches for a machine ID (used on delete or hardware ID merge).
+ */
+export const invalidateMachineCache = (machineId) => {
+  if (!machineId) return;
+  delete activeMachineCache[machineId];
+  delete lastMachineStatusCache[machineId];
+  delete paramCache[machineId];
+  delete liveIOCache[machineId];
+};
+
 const OUTGOING_CMD_MARKERS = [
   'SET_PARAMETERS',
   'OUTPUT_SET',
@@ -157,14 +168,14 @@ export const initializeMqtt = () => {
 
   client.on('message', async (topic, message) => {
     const msgStr = message.toString();
-    console.log(`📩 MQTT Message: [${topic}] -> ${msgStr}`);
 
     try {
-      // Discard outgoing commands echoed back to the server before emitting or logging
+      // Discard outgoing commands echoed back to the server before logging or emitting
       if (isOutgoingCommand(msgStr)) {
         return;
       }
 
+      console.log(`📩 MQTT Message: [${topic}] -> ${msgStr}`);
       mqttEmitter.emit('message', { topic, message: msgStr });
 
       // 1. Save all logs to mqtt_messages table (Fire and forget, don't await to avoid blocking)
@@ -324,9 +335,16 @@ export const initializeMqtt = () => {
 
       // 3. Update the live machine status in the 'machines' table
       if (machineId) {
-        // Ignore NEW_ID confirmation messages to prevent false warnings
+        // Handle NEW_ID:<id> confirmation messages so the target machine becomes ready immediately
         if (machineId.startsWith('NEW_ID:')) {
-          return;
+          const confirmedId = machineId.slice('NEW_ID:'.length).trim();
+          if (!confirmedId || !/^[a-zA-Z0-9_-]+$/.test(confirmedId)) {
+            return;
+          }
+          machineId = confirmedId;
+          if (!reportedStatus) {
+            reportedStatus = 'ready';
+          }
         }
 
         // Validation: Machine ID must only contain letters, numbers, hyphens, or underscores
@@ -454,7 +472,7 @@ export const initializeMqtt = () => {
   });
 };
 
-export const publishMessage = (topic, message) => {
+export const publishMessage = (topic, message, { silent = false } = {}) => {
   if (!client || !client.connected) {
     console.error('❌ Cannot publish: MQTT client not connected');
     return false;
@@ -462,7 +480,7 @@ export const publishMessage = (topic, message) => {
   client.publish(topic, message, { qos: 0 }, (err) => {
     if (err) {
       console.error(`❌ Failed to publish to [${topic}]:`, err.message);
-    } else {
+    } else if (!silent) {
       console.log(`📤 Published to [${topic}]: ${message}`);
     }
   });
