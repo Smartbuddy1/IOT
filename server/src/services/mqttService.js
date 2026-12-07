@@ -13,6 +13,9 @@ let client = null;
 // Every time a machine sends a message, we only update the DB once per minute.
 const activeMachineCache = {};
 
+// Cache last reported machine status to avoid redundant DB writes on every identical heartbeat
+const lastMachineStatusCache = {};
+
 // Cache for Telemetry Parameters to prevent redundant database writes
 const paramCache = {};
 
@@ -22,6 +25,7 @@ setInterval(() => {
   for (const key in activeMachineCache) {
     if (now - activeMachineCache[key] > 24 * 60 * 60 * 1000) {
       delete activeMachineCache[key];
+      delete lastMachineStatusCache[key];
     }
   }
   for (const key in liveIOCache) {
@@ -34,13 +38,83 @@ setInterval(() => {
       delete paramCache[key];
     }
   }
-}, 6 * 60 * 60 * 1000);
+}, 6 * 60 * 60 * 1000).unref();
 
 // Cache for Live IO Diagnostics
 export const liveIOCache = {};
 
 export const getLiveIOState = (machineId) => {
   return liveIOCache[machineId] || null;
+};
+
+export const isMqttConnected = () => Boolean(client && client.connected);
+
+export const clearMachineStatusCache = (machineId) => {
+  if (machineId) {
+    delete lastMachineStatusCache[machineId];
+  }
+};
+
+const OUTGOING_CMD_MARKERS = [
+  'SET_PARAMETERS',
+  'OUTPUT_SET',
+  'SET_MACHINE_ID:',
+  ',status?',
+  ',GET_PARAMETERS',
+  ',pay_success',
+];
+
+export const isOutgoingCommand = (msgStr) =>
+  typeof msgStr === 'string' && OUTGOING_CMD_MARKERS.some((marker) => msgStr.includes(marker));
+
+/**
+ * Parse a hardware status keyword from an incoming MQTT message string,
+ * prioritizing `water_low` if present anywhere in the message.
+ */
+export const extractStatusFromMessage = (msgStr) => {
+  if (!msgStr || typeof msgStr !== 'string') return null;
+  const parts = msgStr.split(',');
+  let foundStatus = null;
+  for (let i = 1; i < parts.length; i++) {
+    const s = parts[i].trim().toLowerCase();
+    if (['water_low', 'water low', 'waterlow', 'low_water', 'low water', 'wl', 'low', 'empty'].includes(s)) {
+      return 'water_low';
+    }
+    if (['water_normal', 'waternormal', 'water_ok', 'waterok', 'water_full', 'waterfull', 'normal'].includes(s)) {
+      foundStatus = 'water_normal';
+    } else if (!foundStatus && ['ready', 'busy', 'maintenance', 'active', 'idle', 'offline', 'error', 'failed', 'online'].includes(s)) {
+      foundStatus = (s === 'active' || s === 'idle' || s === 'online') ? 'ready' : s;
+    }
+  }
+  return foundStatus;
+};
+
+/**
+ * Insert or update device_live_status in a single logical operation.
+ */
+const upsertDeviceLiveStatus = (machineId, fields = {}) => {
+  const keys = Object.keys(fields);
+  const setClauses = keys.map((k) => `${k} = ?`);
+  setClauses.push('last_updated = NOW()');
+  const updateValues = [...keys.map((k) => fields[k]), machineId];
+
+  pool
+    .query(`UPDATE device_live_status SET ${setClauses.join(', ')} WHERE machine_id = ?`, updateValues)
+    .then(([result]) => {
+      if (result && result.affectedRows === 0) {
+        const cols = ['machine_id', ...keys, 'last_updated'];
+        const placeholders = ['?', ...keys.map(() => '?'), 'NOW()'];
+        pool
+          .query(
+            `INSERT INTO device_live_status (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
+            [machineId, ...keys.map((k) => fields[k])]
+          )
+          .catch(() => {});
+      }
+    })
+    .catch((e) => {
+      console.error('DB Error:', e.message);
+    });
 };
 
 export const initializeMqtt = () => {
@@ -86,12 +160,12 @@ export const initializeMqtt = () => {
     console.log(`📩 MQTT Message: [${topic}] -> ${msgStr}`);
 
     try {
-      mqttEmitter.emit('message', { topic, message: msgStr });
-
-      // Discard outgoing commands echoed back to the server
-      if (msgStr.includes('SET_PARAMETERS') || msgStr.includes('OUTPUT_SET') || msgStr.includes('SET_MACHINE_ID:')) {
+      // Discard outgoing commands echoed back to the server before emitting or logging
+      if (isOutgoingCommand(msgStr)) {
         return;
       }
+
+      mqttEmitter.emit('message', { topic, message: msgStr });
 
       // 1. Save all logs to mqtt_messages table (Fire and forget, don't await to avoid blocking)
       pool.query(
@@ -176,19 +250,7 @@ export const initializeMqtt = () => {
             }
 
             // Scan all parts of the comma-separated string for status and water level keywords
-            for (let i = 1; i < parts.length; i++) {
-              const s = parts[i].trim().toLowerCase();
-              if (['ready', 'busy', 'maintenance', 'active', 'idle', 'offline', 'error', 'failed', 'online', 'water_low', 'water low', 'waterlow', 'low_water', 'low water', 'water_normal', 'waternormal', 'water_ok', 'waterok', 'water_full', 'waterfull', 'normal', 'wl', 'low', 'empty'].includes(s)) {
-                if (s === 'waterlow' || s === 'water low' || s === 'low_water' || s === 'low water' || s === 'wl' || s === 'low' || s === 'empty') {
-                  reportedStatus = 'water_low';
-                  break; // Prioritize water_low alert if present anywhere in the message!
-                } else if (s === 'water_normal' || s === 'waternormal' || s === 'water_ok' || s === 'waterok' || s === 'water_full' || s === 'waterfull' || s === 'normal') {
-                  reportedStatus = 'water_normal';
-                } else if (!reportedStatus) {
-                  reportedStatus = (s === 'active' || s === 'idle' || s === 'online') ? 'ready' : s;
-                }
-              }
-            }
+            reportedStatus = extractStatusFromMessage(msgStr);
             
             // Handle Transactions: e.g. SBE2T101,busy,Coin,5 or SBE2T101,busy,Button
             if (parts.length >= 3 && parts[1].trim().toLowerCase() === 'busy') {
@@ -284,41 +346,25 @@ export const initializeMqtt = () => {
           }).catch(() => {});
         }
 
-        // ALWAYS record heartbeat timestamp in device_live_status whenever ANY MQTT message arrives from this machine!
-        pool.query(
-          `UPDATE device_live_status SET last_updated = NOW() WHERE machine_id = ?`,
-          [machineId]
-        ).then(([result]) => {
-          if (result && result.affectedRows === 0) {
-            pool.query(`INSERT INTO device_live_status (machine_id, last_updated) VALUES (?, NOW())`, [machineId]).catch(() => {});
-          }
-        }).catch(() => {});
-
-        // OPTIMIZATION: Update DB immediately when status changes, without delay or heavy throttling
+        // OPTIMIZATION: Update DB immediately when status changes, throttle identical status writes to once per 30s
         const now = Date.now();
         if (reportedStatus) {
           activeMachineCache[machineId] = now;
+          const cached = lastMachineStatusCache[machineId];
+          const statusChanged = !cached || cached.status !== reportedStatus || (now - cached.updatedAt) > 30000;
+
           if (reportedStatus === 'water_low') {
-            pool.query("UPDATE machines SET status = 'water_low' WHERE machine_id = ?", [machineId]).catch(e => { console.error('DB Error:', e.message); });
-            pool.query(
-              `UPDATE device_live_status SET water_level = 'LOW', last_updated = NOW() WHERE machine_id = ?`,
-              [machineId]
-            ).then(([result]) => {
-              if (result && result.affectedRows === 0) {
-                pool.query(`INSERT INTO device_live_status (machine_id, water_level, last_updated) VALUES (?, 'LOW', NOW())`, [machineId]).catch(()=>{});
-              }
-            }).catch(e => { console.error('DB Error:', e.message); });
+            if (statusChanged) {
+              lastMachineStatusCache[machineId] = { status: 'water_low', updatedAt: now };
+              pool.query("UPDATE machines SET status = 'water_low' WHERE machine_id = ?", [machineId]).catch(e => { console.error('DB Error:', e.message); });
+            }
           } else if (reportedStatus === 'water_normal') {
-            pool.query("UPDATE machines SET status = 'ready' WHERE machine_id = ?", [machineId]).catch(e => { console.error('DB Error:', e.message); });
-            pool.query(
-              `UPDATE device_live_status SET water_level = 'NORMAL', last_updated = NOW() WHERE machine_id = ?`,
-              [machineId]
-            ).then(([result]) => {
-              if (result && result.affectedRows === 0) {
-                pool.query(`INSERT INTO device_live_status (machine_id, water_level, last_updated) VALUES (?, 'NORMAL', NOW())`, [machineId]).catch(()=>{});
-              }
-            }).catch(e => { console.error('DB Error:', e.message); });
-          } else {
+            if (statusChanged) {
+              lastMachineStatusCache[machineId] = { status: 'ready', updatedAt: now };
+              pool.query("UPDATE machines SET status = 'ready' WHERE machine_id = ?", [machineId]).catch(e => { console.error('DB Error:', e.message); });
+            }
+          } else if (statusChanged) {
+            lastMachineStatusCache[machineId] = { status: reportedStatus, updatedAt: now };
             // For regular heartbeats (ready/busy/maintenance), do NOT overwrite if machine is currently in water_low alert!
             pool.query(
               "UPDATE machines SET status = ? WHERE machine_id = ? AND status != 'water_low'",
@@ -367,46 +413,22 @@ export const initializeMqtt = () => {
           }).catch(e => console.error(`❌ Parameter auto-sync failed for ${machineId}:`, e.message));
         }
 
-        // 4. Update device_live_status (Sensors and Heartbeat)
+        // 4. Update device_live_status ONCE per incoming MQTT message
         if (Object.keys(payload).length > 0) {
-          // Insert or Update the live status with sensors
-          // Preserve explicit LOW or NORMAL alert status if reportedStatus was just set!
           const water_level = reportedStatus === 'water_low' ? 'LOW' : reportedStatus === 'water_normal' ? 'NORMAL' : (payload.water_level || payload.waterLevel || '0');
-          const pir_sensor = payload.pir || payload.pir_sensor || '0';
-          const door_lock = payload.door || payload.door_lock || '0';
-          const pb_coin = payload.pb_coin || payload.coin || '0';
-          const pb_flush = payload.pb_flush || payload.flush || '0';
-
-          pool.query(
-            `UPDATE device_live_status SET 
-            water_level = ?, 
-            pir_sensor = ?, 
-            door_lock = ?, 
-            pb_coin = ?, 
-            pb_flush = ?, 
-            last_updated = NOW() 
-            WHERE machine_id = ?`,
-            [water_level, pir_sensor, door_lock, pb_coin, pb_flush, machineId]
-          ).then(([result]) => {
-            if (result && result.affectedRows === 0) {
-              pool.query(
-                `INSERT INTO device_live_status 
-                (machine_id, water_level, pir_sensor, door_lock, pb_coin, pb_flush, last_updated) 
-                VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-                [machineId, water_level, pir_sensor, door_lock, pb_coin, pb_flush]
-              ).catch(()=>{});
-            }
-          }).catch(e => { console.error('DB Error:', e.message); });
+          upsertDeviceLiveStatus(machineId, {
+            water_level,
+            pir_sensor: payload.pir || payload.pir_sensor || '0',
+            door_lock: payload.door || payload.door_lock || '0',
+            pb_coin: payload.pb_coin || payload.coin || '0',
+            pb_flush: payload.pb_flush || payload.flush || '0',
+          });
+        } else if (reportedStatus === 'water_low') {
+          upsertDeviceLiveStatus(machineId, { water_level: 'LOW' });
+        } else if (reportedStatus === 'water_normal') {
+          upsertDeviceLiveStatus(machineId, { water_level: 'NORMAL' });
         } else {
-          // Just update Heartbeat
-          pool.query(
-             `UPDATE device_live_status SET last_updated = NOW() WHERE machine_id = ?`,
-            [machineId]
-          ).then(([result]) => {
-            if (result && result.affectedRows === 0) {
-              pool.query(`INSERT INTO device_live_status (machine_id, last_updated) VALUES (?, NOW())`, [machineId]).catch(()=>{});
-            }
-          }).catch(e => { console.error('DB Error:', e.message); });
+          upsertDeviceLiveStatus(machineId);
         }
       }
     } catch (err) {
@@ -447,9 +469,62 @@ export const publishMessage = (topic, message) => {
   return true;
 };
 
+/**
+ * Send a live `<machineId>,status?` probe and wait up to `timeoutMs` for the PCB reply.
+ */
+export const pingMachineStatus = (
+  machineId,
+  timeoutMs = 3000,
+  { publishFn = publishMessage, connectedFn = isMqttConnected, emitter = mqttEmitter } = {}
+) => {
+  return new Promise((resolve) => {
+    if (!connectedFn()) {
+      return resolve({ responded: false, reason: 'mqtt_disconnected' });
+    }
+
+    let settled = false;
+    const prefix = `${machineId},`;
+
+    const cleanup = () => {
+      emitter.off('message', listener);
+      clearTimeout(timer);
+    };
+
+    const listener = (data) => {
+      const msg = data?.message || '';
+      if (!msg.startsWith(prefix) || isOutgoingCommand(msg)) return;
+      settled = true;
+      cleanup();
+      resolve({
+        responded: true,
+        status: extractStatusFromMessage(msg),
+        message: msg,
+      });
+    };
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({ responded: false, reason: 'timeout' });
+      }
+    }, timeoutMs);
+
+    emitter.on('message', listener);
+    const published = publishFn('smartbuddy', `${machineId},status?`);
+    if (!published) {
+      settled = true;
+      cleanup();
+      resolve({ responded: false, reason: 'publish_failed' });
+    }
+  });
+};
+
 export const notifyMachineBusy = (machineId) => {
   if (machineId) {
-    activeMachineCache[machineId] = Date.now();
+    const now = Date.now();
+    activeMachineCache[machineId] = now;
+    lastMachineStatusCache[machineId] = { status: 'busy', updatedAt: now };
   }
 };
 

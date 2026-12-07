@@ -1,6 +1,6 @@
 import pool from '../config/db.js';
 import Razorpay from 'razorpay';
-import { publishMessage, notifyMachineBusy } from '../services/mqttService.js';
+import { publishMessage, notifyMachineBusy, pingMachineStatus } from '../services/mqttService.js';
 import dotenv from 'dotenv';
 
 
@@ -89,6 +89,52 @@ export const getTransactions = async (req, res) => {
   }
 };
 
+export const verifyMachineLiveForPayment = async (
+  machineId,
+  { dbPool = pool, pingFn = pingMachineStatus, freshThresholdSeconds = 60, pingTimeoutMs = 3000 } = {}
+) => {
+  const [rows] = await dbPool.query(
+    'SELECT TIMESTAMPDIFF(SECOND, MAX(last_updated), NOW()) AS age_seconds FROM device_live_status WHERE machine_id = ?',
+    [machineId]
+  );
+  const ageSeconds = rows?.[0]?.age_seconds;
+
+  if (ageSeconds !== null && ageSeconds !== undefined && Number(ageSeconds) <= freshThresholdSeconds) {
+    return { ok: true, skippedPing: true };
+  }
+
+  const ping = await pingFn(machineId, pingTimeoutMs);
+  if (!ping.responded) {
+    return {
+      ok: false,
+      reasonCode: 'offline_attempt',
+      message: '⚠️ Machine is currently offline or not responding. Payment disabled.',
+    };
+  }
+  if (ping.status === 'busy') {
+    return {
+      ok: false,
+      reasonCode: 'busy_attempt',
+      message: '❌ Machine is busy, try after some time.',
+    };
+  }
+  if (ping.status === 'maintenance') {
+    return {
+      ok: false,
+      reasonCode: 'maintenance_attempt',
+      message: '⚠️ Machine is in maintenance. Payment cannot be processed.',
+    };
+  }
+  if (['offline', 'failed', 'error'].includes(ping.status)) {
+    return {
+      ok: false,
+      reasonCode: 'offline_attempt',
+      message: '⚠️ Machine is offline or unavailable. Payment disabled.',
+    };
+  }
+  return { ok: true, skippedPing: false, liveStatus: ping.status };
+};
+
 export const createRazorpayOrder = async (req, res) => {
   const { machine_id, amount } = req.body;
 
@@ -132,7 +178,15 @@ export const createRazorpayOrder = async (req, res) => {
     const status = m.status?.toLowerCase()?.trim();
     // Block payment if machine is not in a ready/active/idle state (Whitelist approach)
     if (status === 'ready' || status === 'active' || status === 'idle' || status === 'online') {
-      // Machine is safe, allow order creation
+      // If last heartbeat is older than 60s, verify the PCB is truly powered on via live `status?` probe
+      const liveCheck = await verifyMachineLiveForPayment(machine_id);
+      if (!liveCheck.ok) {
+        await pool.query(
+          `INSERT INTO trans (machin_id, trans_amt, pay_id, trans_id, mobile, status, date_time) VALUES (?, ?, ?, ?, ?, 'failed', NOW())`,
+          [machine_id, amount || 5, liveCheck.reasonCode, `failed_${Date.now()}`, '9999999999']
+        );
+        return res.status(400).json({ success: false, message: liveCheck.message });
+      }
     } else {
       let reasonMsg = '⚠️ Machine is offline or unavailable. Payment disabled.';
       let reasonCode = 'offline_attempt';
