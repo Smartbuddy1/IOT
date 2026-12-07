@@ -6,6 +6,7 @@ import {
   isOutgoingCommand,
   extractStatusFromMessage,
   pingMachineStatus,
+  sendSetMachineIdAndConfirm,
   invalidateMachineCache,
 } from './src/services/mqttService.js';
 import {
@@ -138,6 +139,55 @@ test('pingMachineStatus ignores self-echo and resolves on actual PCB reply', asy
   assert.equal(res.responded, true);
   assert.equal(res.status, 'ready');
   assert.equal(res.message, 'SBE2T774,ready');
+});
+
+test('sendSetMachineIdAndConfirm retries once when first attempt misses and resolves on NEW_ID', async () => {
+  const emitter = new EventEmitter();
+  let attempts = 0;
+
+  const res = await sendSetMachineIdAndConfirm('SBE2T612', 'SBE2T72', {
+    timeoutMs: 60,
+    retryDelayMs: 20,
+    emitter,
+    connectedFn: () => true,
+    publishFn: (_topic, msg) => {
+      attempts += 1;
+      assert.equal(msg, 'SBE2T612,SET_MACHINE_ID:SBE2T72');
+      if (attempts === 2) {
+        setTimeout(() => {
+          emitter.emit('message', {
+            topic: 'smartbuddy',
+            message: 'NEW_ID:SBE2T72,SBE2T612,ready,Coin_UPI,5,En,5,5,11,11',
+          });
+        }, 15);
+      }
+      return true;
+    },
+  });
+
+  assert.equal(attempts, 2);
+  assert.equal(res.confirmed, true);
+  assert.ok(res.message.startsWith('NEW_ID:SBE2T72'));
+});
+
+test('sendSetMachineIdAndConfirm returns confirmed:false when PCB ignores both attempts', async () => {
+  const emitter = new EventEmitter();
+  let attempts = 0;
+
+  const res = await sendSetMachineIdAndConfirm('SBE2T612', 'SBE2T72', {
+    timeoutMs: 40,
+    retryDelayMs: 15,
+    emitter,
+    connectedFn: () => true,
+    publishFn: () => {
+      attempts += 1;
+      return true;
+    },
+  });
+
+  assert.equal(attempts, 2);
+  assert.equal(res.confirmed, false);
+  assert.equal(res.reason, 'timeout');
 });
 
 test('pingMachineStatus times out cleanly when PCB power is off', async () => {

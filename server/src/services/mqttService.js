@@ -487,22 +487,19 @@ export const publishMessage = (topic, message, { silent = false } = {}) => {
   return true;
 };
 
-/**
- * Send a live `<machineId>,status?` probe and wait up to `timeoutMs` for the PCB reply.
- */
-export const pingMachineStatus = (
-  machineId,
-  timeoutMs = 3000,
+const waitForMqttMatch = (
+  matcher,
+  topic,
+  payload,
+  timeoutMs,
   { publishFn = publishMessage, connectedFn = isMqttConnected, emitter = mqttEmitter } = {}
 ) => {
   return new Promise((resolve) => {
     if (!connectedFn()) {
-      return resolve({ responded: false, reason: 'mqtt_disconnected' });
+      return resolve({ matched: false, reason: 'mqtt_disconnected' });
     }
 
     let settled = false;
-    const prefix = `${machineId},`;
-
     const cleanup = () => {
       emitter.off('message', listener);
       clearTimeout(timer);
@@ -510,32 +507,85 @@ export const pingMachineStatus = (
 
     const listener = (data) => {
       const msg = data?.message || '';
-      if (!msg.startsWith(prefix) || isOutgoingCommand(msg)) return;
+      if (isOutgoingCommand(msg) || !matcher(msg)) return;
       settled = true;
       cleanup();
-      resolve({
-        responded: true,
-        status: extractStatusFromMessage(msg),
-        message: msg,
-      });
+      resolve({ matched: true, message: msg });
     };
 
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
         cleanup();
-        resolve({ responded: false, reason: 'timeout' });
+        resolve({ matched: false, reason: 'timeout' });
       }
     }, timeoutMs);
 
     emitter.on('message', listener);
-    const published = publishFn('smartbuddy', `${machineId},status?`);
+    const published = publishFn(topic, payload);
     if (!published) {
       settled = true;
       cleanup();
-      resolve({ responded: false, reason: 'publish_failed' });
+      resolve({ matched: false, reason: 'publish_failed' });
     }
   });
+};
+
+/**
+ * Send a live `<machineId>,status?` probe and wait up to `timeoutMs` for the PCB reply.
+ */
+export const pingMachineStatus = async (machineId, timeoutMs = 3000, deps = {}) => {
+  const res = await waitForMqttMatch(
+    (msg) => msg.startsWith(`${machineId},`),
+    'smartbuddy',
+    `${machineId},status?`,
+    timeoutMs,
+    deps
+  );
+  if (!res.matched) {
+    return { responded: false, reason: res.reason };
+  }
+  return {
+    responded: true,
+    status: extractStatusFromMessage(res.message),
+    message: res.message,
+  };
+};
+
+/**
+ * Publish `<oldId>,SET_MACHINE_ID:<targetId>` and wait for `NEW_ID:<targetId>` confirmation
+ * (with 1 automatic retry in case the PCB modem buffer was busy).
+ */
+export const sendSetMachineIdAndConfirm = async (
+  oldId,
+  targetId,
+  { timeoutMs = 4000, retryDelayMs = 1500, ...deps } = {}
+) => {
+  const isConfirmed = (msg) =>
+    msg === `NEW_ID:${targetId}` ||
+    msg.startsWith(`NEW_ID:${targetId},`) ||
+    msg.startsWith(`${targetId},`);
+
+  const first = await waitForMqttMatch(
+    isConfirmed,
+    'smartbuddy',
+    `${oldId},SET_MACHINE_ID:${targetId}`,
+    timeoutMs,
+    deps
+  );
+  if (first.matched || first.reason === 'mqtt_disconnected' || first.reason === 'publish_failed') {
+    return { confirmed: first.matched, reason: first.reason, message: first.message };
+  }
+
+  await new Promise((r) => setTimeout(r, retryDelayMs));
+  const second = await waitForMqttMatch(
+    isConfirmed,
+    'smartbuddy',
+    `${oldId},SET_MACHINE_ID:${targetId}`,
+    timeoutMs,
+    deps
+  );
+  return { confirmed: second.matched, reason: second.reason, message: second.message };
 };
 
 export const notifyMachineBusy = (machineId) => {

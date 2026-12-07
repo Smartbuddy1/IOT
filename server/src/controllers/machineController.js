@@ -1,5 +1,5 @@
 import pool from '../config/db.js';
-import { publishMessage, mqttEmitter, pingMachineStatus, invalidateMachineCache } from '../services/mqttService.js';
+import { publishMessage, mqttEmitter, pingMachineStatus, sendSetMachineIdAndConfirm, invalidateMachineCache } from '../services/mqttService.js';
 
 export const getMachines = async (req, res) => {
   const { role, name } = req.user;
@@ -312,8 +312,15 @@ export const updateMachine = async (req, res) => {
 
       console.log(`Publishing settings for machine ${machine_id}...`);
 
-      // Publish directly to 'smartbuddy' (Single topic only to prevent SIM module hang)
-      publishMessage('smartbuddy', payloadString);
+      // Avoid SIM module serial buffer clash if SET_MACHINE_ID was just sent
+      if (old.machine_id && old.machine_id !== machine_id) {
+        setTimeout(() => {
+          publishMessage('smartbuddy', payloadString);
+        }, 1500);
+      } else {
+        // Publish directly to 'smartbuddy' (Single topic only to prevent SIM module hang)
+        publishMessage('smartbuddy', payloadString);
+      }
     }
 
     res.json({ success: true, message: 'Machine updated successfully!' });
@@ -472,9 +479,21 @@ export const changeHardwareId = async (req, res) => {
         });
       }
 
-      const published = publishMessage('smartbuddy', `${old_machine_id},SET_MACHINE_ID:${targetMachineId}`);
-      if (!published) {
-        return res.status(503).json({ success: false, message: 'MQTT Broker not connected. Cannot change ID on PCB.' });
+      // Give the SIM module time to finish its `ready` publish before sending SET_MACHINE_ID
+      await new Promise((r) => setTimeout(r, 1500));
+
+      const idConfirm = await sendSetMachineIdAndConfirm(old_machine_id, targetMachineId, {
+        timeoutMs: 4000,
+        retryDelayMs: 1500,
+      });
+      if (!idConfirm.confirmed) {
+        if (idConfirm.reason === 'mqtt_disconnected' || idConfirm.reason === 'publish_failed') {
+          return res.status(503).json({ success: false, message: 'MQTT Broker not connected. Cannot change ID on PCB.' });
+        }
+        return res.status(504).json({
+          success: false,
+          message: `PCB "${old_machine_id}" did not confirm NEW_ID:${targetMachineId}. Database was not modified; please try again.`
+        });
       }
 
       const conn = await pool.getConnection();
